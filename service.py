@@ -21,20 +21,13 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
 PINECONE_INDEX = os.getenv("PINECONE_INDEX")
 
-embeddings = HuggingFaceEmbeddings(
-    model_name="sentence-transformers/all-MiniLM-L6-v2"
-)
+_embeddings = None
+_vector_store = None
+_retriever = None
 
 pc = Pinecone(api_key=PINECONE_API_KEY)
 
-vector_store = PineconeVectorStore(
-    index_name=PINECONE_INDEX,
-    embedding=embeddings
-    )
 
-retriever = vector_store.as_retriever(
-    search_kwargs={"k": 3}
-    )
 
 llm = ChatGoogleGenerativeAI(
     model="gemini-2.5-flash",
@@ -55,7 +48,26 @@ If the answer is not in the context, say:
 "I could not find that information in the uploaded documents."
 """
 
+def get_retriever():
+    global _embeddings
+    global _vector_store
+    global _retriever
 
+    if _retriever is None:
+        _embeddings = HuggingFaceEmbeddings(
+            model_name="sentence-transformers/all-MiniLM-L6-v2"
+        )
+
+        _vector_store = PineconeVectorStore(
+            index_name=PINECONE_INDEX,
+            embedding=_embeddings
+        )
+
+        _retriever = _vector_store.as_retriever(
+            search_kwargs={"k": 3}
+        )
+
+    return _retriever
 
 def create_index():
     existing_indexes = pc.list_indexes().names()
@@ -76,6 +88,8 @@ def create_index():
     return {"message": "Index created successfully"}
 
 def search_documents(question: str):
+    retriever = get_retriever()
+
     docs = retriever.invoke(question)
 
     return {
@@ -86,6 +100,8 @@ def search_documents(question: str):
     }
 
 def upload_pdf(file):
+    retriever = get_retriever()
+
     if not file.filename.endswith(".pdf"):
         raise HTTPException(
             status_code=400,
@@ -113,7 +129,7 @@ def upload_pdf(file):
         for chunk in chunks:
             chunk.metadata["source"] = file.filename
 
-        vector_store.add_documents(chunks)
+        _retriever.vector_store.add_documents(chunks)
 
         return {
             "filename": file.filename,
@@ -138,6 +154,7 @@ def ask_question(
         if system_prompt
         else DEFAULT_SYSTEM_PROMPT
     )
+    retriever = get_retriever()
 
     prompt = ChatPromptTemplate.from_template(
         final_prompt
